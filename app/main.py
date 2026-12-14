@@ -18,7 +18,8 @@ from prometheus_client import (
 
 MOCK_MODE = os.environ.get("MOCK_MODE", "false").lower() == "true"
 GROQ_API_KEY = os.environ.get("GROQ_API_KEY", "")
-DEFAULT_MODEL = os.environ.get("DEFAULT_MODEL", "llama-3.1-8b-instant")
+DEFAULT_MODEL = os.environ.get("DEFAULT_MODEL", "openai/gpt-oss-20b")
+MAX_PROMPT_LENGTH = int(os.environ.get("MAX_PROMPT_LENGTH", "10000"))
 
 if not MOCK_MODE and GROQ_API_KEY:
     from groq import Groq
@@ -32,6 +33,9 @@ else:
 # ============================================================
 
 app = Flask(__name__)
+
+# Application version
+APP_VERSION = os.getenv("APP_VERSION", "unknown")
 
 # Configure structured JSON logging to stdout
 class JSONFormatter(logging.Formatter):
@@ -196,6 +200,12 @@ def real_llm_response(prompt, model):
 # API ENDPOINTS
 # ============================================================
 
+@app.route("/version")
+def version():
+    return {
+        "application": "llm-app",
+        "version": APP_VERSION
+    }
 @app.route("/chat", methods=["POST"])
 def chat():
     return handle_llm_request("chat")
@@ -211,14 +221,32 @@ def analyze():
 def handle_llm_request(endpoint):
     """Core request handler with full logging and metrics"""
     request_id = str(uuid.uuid4())
-    data = request.get_json(force=True)
+
+    # Validate JSON content type
+    if not request.is_json:
+        return jsonify({"error": "Content-Type must be application/json"}), 400
+
+    # Validate JSON payload
+    data = request.get_json(silent=True)
+
+    if not isinstance(data, dict):
+        return jsonify({"error": "Invalid JSON payload. Expected a JSON object."}), 400
 
     user_id = data.get("user_id", "anonymous")
     prompt = data.get("message", data.get("prompt", ""))
     model = data.get("model", DEFAULT_MODEL)
 
-    if not prompt:
+    # Validate prompt
+    if not isinstance(prompt, str):
+        return jsonify({"error": "Prompt must be a string"}), 400
+
+    if not prompt.strip():
         return jsonify({"error": "No prompt provided"}), 400
+
+    if len(prompt) > MAX_PROMPT_LENGTH:
+        return jsonify({
+            "error": f"Prompt exceeds maximum allowed length of {MAX_PROMPT_LENGTH} characters"
+        }), 400
 
     ACTIVE_REQUESTS.inc()
     start_time = time.time()
@@ -339,7 +367,7 @@ def health():
 def index():
     return jsonify({
         "service": "Context-Aware AIOps - LLM Application",
-        "endpoints": ["/chat", "/summarize", "/analyze", "/metrics", "/health"],
+        "endpoints": ["/chat", "/summarize", "/analyze", "/metrics", "/health", "/version"],
         "mock_mode": MOCK_MODE
     })
 

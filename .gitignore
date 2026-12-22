@@ -1,2 +1,25 @@
 *.tar
 .env
+
+# Python virtual environments
+**/venv/
+
+# Python cache files
+__pycache__/
+*.py[cod]
+
+# Local backup files
+*.backup
+*.backup-*
+*.backup*
+*.bak
+*.bak.*
+
+# Local model and release backups
+/backups/
+
+# Generated test output
+/shared_model_test_results.txt
+
+# Deployment history database
+data/*.db

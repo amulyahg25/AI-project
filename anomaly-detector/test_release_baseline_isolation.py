@@ -1,16 +1,11 @@
 import os
-import json
-import shutil
-import tempfile
 import hashlib
+import tempfile
 
 from utils.release_baseline_service import (
     ReleaseBaselineService,
     FEATURE_MAP,
 )
-
-
-PRODUCTION_DIR = "/var/lib/aiops-detector/baselines"
 
 
 def checksum(path):
@@ -20,15 +15,25 @@ def checksum(path):
     return digest.hexdigest()
 
 
-def make_history(sample_count=60):
+def make_history(sample_count=60, offset=10):
     history = {}
 
     for feature, history_key in FEATURE_MAP.items():
         history[history_key] = [
-            float(i + 10) for i in range(sample_count)
+            float(i + offset) for i in range(sample_count)
         ]
 
     return history
+
+
+def make_history_observations(sample_count=60, offset=10):
+    return [
+        {
+            feature: float(i + offset)
+            for feature in FEATURE_MAP
+        }
+        for i in range(sample_count)
+    ]
 
 
 def run_tests():
@@ -38,24 +43,24 @@ def run_tests():
 
         print("Temporary test directory:", temp_dir)
 
-        # Copy production baselines into the temporary directory.
-        for version in ("v1.0", "v1.1"):
-            source = os.path.join(
-                PRODUCTION_DIR,
-                f"{version}_baseline.json"
-            )
-            destination = os.path.join(
-                temp_dir,
-                f"{version}_baseline.json"
-            )
-            shutil.copy2(source, destination)
-
         service = ReleaseBaselineService(
             base_dir=temp_dir,
             min_samples=60
         )
 
-        # Record original temporary baseline checksums.
+        # Create isolated v1.0 and v1.1 baseline fixtures.
+        service.manager.save_baseline(
+            "v1.0",
+            make_history_observations(offset=10),
+            list(FEATURE_MAP.keys())
+        )
+
+        service.manager.save_baseline(
+            "v1.1",
+            make_history_observations(offset=20),
+            list(FEATURE_MAP.keys())
+        )
+
         v10_path = os.path.join(
             temp_dir, "v1.0_baseline.json"
         )
@@ -124,22 +129,11 @@ def run_tests():
         assert os.path.exists(comparison_path)
         print("PASS: v1.0-to-v1.2 comparison generated.")
 
-        # Confirm original baselines in the temporary directory
-        # still match their starting checksums.
+        # Confirm original temporary baselines remain unchanged.
         assert checksum(v10_path) == v10_before
         assert checksum(v11_path) == v11_before
 
         print("\nAll release baseline isolation tests passed.")
-
-
-def make_history_observations():
-    observations = []
-    for i in range(60):
-        observations.append({
-            feature: float(i + 10)
-            for feature in FEATURE_MAP
-        })
-    return observations
 
 
 if __name__ == "__main__":

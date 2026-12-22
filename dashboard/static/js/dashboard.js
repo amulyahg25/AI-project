@@ -252,7 +252,7 @@ function renderAlerts(items) {
     const sevClass = a.severity === 'critical'
       ? 'sev-critical' : 'sev-warning';
     const sevIcon  = a.severity === 'critical' ? '🔴' : '🟡';
-    const typeIcon = a.type.includes('ml') ? '🤖' : '📊';
+    const typeIcon = String(a.type || '').includes('ml') ? '🤖' : '📊';
 
     // Z-score or anomaly score pill
     const scorePill = a.z_score != null
@@ -265,10 +265,18 @@ function renderAlerts(items) {
            </span>`
         : '';
 
-    // Abnormal metrics pills
-    const metricPills = (a.abnormal_metrics || []).map(m =>
-      `<span class="alert-stat-pill">${m}</span>`
-    ).join('');
+    // Support abnormal_metrics as either an array or an object.
+    const abnormalMetrics = a.abnormal_metrics || {};
+    const metricEntries = Array.isArray(abnormalMetrics)
+      ? abnormalMetrics.map(m => [String(m), null])
+      : Object.entries(abnormalMetrics);
+
+    const metricPills = metricEntries.map(([name, details]) => {
+      const detailText = details && typeof details === 'object'
+        ? `: ${details.current ?? '—'} (baseline ${details.baseline ?? '—'}, z=${details.z_score ?? '—'})`
+        : '';
+      return `<span class="alert-stat-pill">${name}${detailText}</span>`;
+    }).join('');
 
     // Context users
     const userPills = (a.context.top_users || [])
@@ -280,6 +288,77 @@ function renderAlerts(items) {
          </span>`
       ).join('');
 
+    // Historical correlation evidence
+    const historical = a.historical_correlation || {};
+    const relationships = Array.isArray(historical.relationships)
+      ? historical.relationships
+      : [];
+
+    const historicalCorrelationHtml =
+      historical.status === 'success' && relationships.length
+        ? `
+          <div style="margin-top:12px">
+            <div class="alert-section-title">
+              🔬 Historical Correlation Evidence
+           </div>
+
+           <div style="font-size:12px;color:var(--text-dim);margin:6px 0">
+             Release: ${historical.version || 'Unknown'}
+             | Samples: ${historical.sample_count ?? 0}
+           </div>
+
+           ${relationships.map(r => `
+            <div class="alert-stat-pill"
+               style="display:block;margin:5px 0;padding:8px">
+
+             <strong>${r.metric || 'Unknown metric'}</strong>
+
+             <div style="margin-top:4px">
+              Correlation:
+              ${Number.isFinite(Number(r.correlation))
+                ? Number(r.correlation).toFixed(3)
+                : '—'}
+            </div>
+
+            <div>
+              Current value: ${r.current_value ?? '—'}
+            </div>
+
+            <div>
+              Historical average: ${r.baseline_mean ?? '—'}
+            </div>
+
+            <div>
+              Z-score: ${r.z_score ?? '—'}
+            </div>
+
+            <div>
+              Status:
+              <strong>${r.current_status || 'Unknown'}</strong>
+            </div>
+          </div>
+        `).join('')}
+
+        <small style="color:var(--text-dim)">
+          Historical correlation indicates association,
+          not necessarily causation.
+        </small>
+      </div>
+    `
+    : historical.status === 'insufficient_data'
+      ? `
+        <div style="margin-top:10px;font-size:12px;color:var(--text-dim)">
+          🔬 Historical correlation: Collecting data.
+        </div>
+      `
+      : historical.status === 'no_strong_relationships'
+        || historical.status === 'no_related_relationships'
+        ? `
+          <div style="margin-top:10px;font-size:12px;color:var(--text-dim)">
+            🔬 No strong historical relationships found.
+          </div>
+        `
+        : '';
     return `
     <div class="alert-card ${a.severity}"
          onclick="openModal(${idx})">
@@ -300,6 +379,7 @@ function renderAlerts(items) {
         <div>
           <div class="alert-section-title">🔗 Root Cause</div>
           <div class="root-cause-text">${a.root_cause}</div>
+           ${historicalCorrelationHtml}
 
           <div style="margin-top:10px">
             <div class="alert-section-title">📊 Metrics</div>
@@ -427,6 +507,164 @@ function filterAlerts(filter, btn) {
   renderAlerts(getFilteredAlerts());
 }
 
+
+// ── Historical Metric Correlations ────────────────────
+function updateCorrelations(data) {
+    const list = document.getElementById('correlationList');
+    const status = document.getElementById('correlationStatus');
+    const summary = document.getElementById('correlationSummary');
+    const version = document.getElementById('correlationVersion');
+    const samples = document.getElementById('correlationSamples');
+
+    if (!list || !status || !summary || !version || !samples) {
+        console.error('Correlation panel elements not found');
+        return;
+    }
+
+    // Handle missing or invalid response
+    if (!data || typeof data !== 'object') {
+        data = {
+            status: 'unavailable',
+            correlations: [],
+            sample_count: 0
+        };
+    }
+
+    const currentStatus = data.status || 'unavailable';
+
+    status.textContent = currentStatus.replace(/_/g, ' ');
+    status.className = 'correlation-status ' + currentStatus;
+
+    version.textContent = data.version || '--';
+    samples.textContent = Number(data.sample_count) || 0;
+
+    // Clear previous correlation cards
+    list.replaceChildren();
+
+    // Handle different correlation states
+    if (
+        currentStatus !== 'success' ||
+        !Array.isArray(data.correlations) ||
+        data.correlations.length === 0
+    ) {
+        summary.textContent =
+            currentStatus === 'insufficient_data'
+                ? 'Not enough valid historical observations to calculate correlations.'
+                : currentStatus === 'unavailable'
+                    ? 'Correlation data is currently unavailable.'
+                    : 'No significant metric relationships found.';
+
+        const message = document.createElement('p');
+        message.className = 'correlation-empty';
+
+        message.textContent =
+            currentStatus === 'insufficient_data'
+                ? 'At least 20 valid observations are required.'
+                : currentStatus === 'unavailable'
+                    ? 'Check the anomaly detector connection.'
+                    : 'No correlation pairs are available.';
+
+        list.appendChild(message);
+        return;
+    }
+
+    const correlations = data.correlations;
+
+    summary.textContent =
+        correlations.length +
+        ' significant metric relationship(s) detected.';
+
+    // Display each correlation pair
+    correlations.forEach(item => {
+        const card = document.createElement('div');
+        card.className = 'correlation-item';
+
+        const pair = document.createElement('div');
+        pair.className = 'correlation-pair';
+
+        pair.textContent =
+            (item.metric_a || 'Unknown') +
+            ' ↔ ' +
+            (item.metric_b || 'Unknown');
+
+        const value = document.createElement('div');
+        value.className = 'correlation-value';
+
+        const numericValue = Number(item.correlation);
+
+        value.textContent = Number.isFinite(numericValue)
+            ? numericValue.toFixed(3)
+            : 'N/A';
+
+        const relationship = document.createElement('span');
+        relationship.className = 'correlation-relationship';
+
+        relationship.textContent =
+            (item.relationship || 'unknown') +
+            ' correlation';
+
+        card.appendChild(pair);
+        card.appendChild(value);
+        card.appendChild(relationship);
+
+        list.appendChild(card);
+    });
+}
+
+function updateBaselineComparison(data) {
+    const table = document.getElementById("baselineComparisonTable");
+    const status = document.getElementById("baselineComparisonStatus");
+    const summary = document.getElementById("baselineComparisonSummary");
+
+    if (!table || !status || !summary) return;
+
+    if (!data || !Array.isArray(data.metrics) || data.metrics.length === 0) {
+        status.textContent = "Unavailable";
+        status.className = "correlation-status insufficient";
+        summary.textContent = "No release baseline comparison data available.";
+        table.innerHTML = '<tr><td colspan="5">No comparison data available.</td></tr>';
+        return;
+    }
+
+    document.getElementById("previousRelease").textContent =
+        data.previous_version || "--";
+
+    document.getElementById("currentRelease").textContent =
+        data.current_version || "--";
+
+    status.textContent = "SUCCESS";
+    status.className = "correlation-status success";
+
+    summary.textContent =
+        `${data.metrics.length} metrics compared | ${data.comparison_time || ""}`;
+
+    table.innerHTML = "";
+
+    data.metrics.forEach(metric => {
+        const row = document.createElement("tr");
+
+        const values = [
+            metric.metric,
+            metric.old_baseline,
+            metric.new_baseline,
+            metric.absolute_change,
+            metric.percentage_change === null
+                ? "N/A"
+                : `${Number(metric.percentage_change).toFixed(2)}%`
+        ];
+
+        values.forEach(value => {
+            const cell = document.createElement("td");
+            cell.textContent =
+                typeof value === "number" ? value.toFixed(4) : value;
+            row.appendChild(cell);
+        });
+
+        table.appendChild(row);
+    });
+}
+
+
 // ── Main Fetch ────────────────────────────────────────
 async function fetchDashboard() {
   try {
@@ -448,7 +686,8 @@ async function fetchDashboard() {
     updateModelChart(dash.metrics.models);
     updateUsers(dash.flagged_users, dash.metrics.top_users);
     updateHealth(health);
-
+    updateCorrelations(dash.metric_correlations);
+    updateBaselineComparison(dash.baseline_comparison);
     // Store alerts and render
     allAlerts = dash.alerts.items || [];
     renderAlerts(getFilteredAlerts());

@@ -6,11 +6,14 @@ metadata:
   labels:
     app: anomaly-detector
     component: aiops-engine
+
 spec:
   replicas: 1
+
   selector:
     matchLabels:
       app: anomaly-detector
+
   template:
     metadata:
       labels:
@@ -18,23 +21,31 @@ spec:
         component: aiops-engine
       annotations:
         prometheus.io/scrape: "true"
-        prometheus.io/port: "8000"
+        prometheus.io/port: "8002"
         prometheus.io/path: "/metrics"
+
     spec:
       containers:
       - name: anomaly-detector
-        image: aiops-anomaly-detector:v2
+        image: docker.io/library/aiops-anomaly-detector:v9
         imagePullPolicy: Never
-        ports:
-        - containerPort: 8000
-          name: http
+
         env:
         - name: PROMETHEUS_URL
-          value: "http://prometheus-server.aiops.svc.cluster.local"
+          value: "http://prometheus-server.monitoring.svc.cluster.local"
         - name: CHECK_INTERVAL
           value: "30"
         - name: LOOKBACK_MINUTES
           value: "10"
+        - name: PORT
+          value: "8002"
+
+        volumeMounts:
+        - name: baseline-storage
+          mountPath: /app/baselines
+        - name: model-storage
+          mountPath: /app/models
+
         resources:
           requests:
             memory: "256Mi"
@@ -42,18 +53,32 @@ spec:
           limits:
             memory: "512Mi"
             cpu: "500m"
+
         readinessProbe:
           httpGet:
             path: /health
-            port: 8000
+            port: 8002
           initialDelaySeconds: 10
           periodSeconds: 15
+
         livenessProbe:
           httpGet:
             path: /health
-            port: 8000
+            port: 8002
           initialDelaySeconds: 15
           periodSeconds: 30
+
+      volumes:
+      - name: baseline-storage
+        hostPath:
+          path: /var/lib/aiops-detector/baselines
+          type: Directory
+
+      - name: model-storage
+        hostPath:
+          path: /var/lib/aiops-detector/models
+          type: Directory
+
 ---
 apiVersion: v1
 kind: Service
@@ -64,8 +89,9 @@ metadata:
     app: anomaly-detector
   annotations:
     prometheus.io/scrape: "true"
-    prometheus.io/port: "8000"
+    prometheus.io/port: "8002"
     prometheus.io/path: "/metrics"
+
 spec:
   type: ClusterIP
   selector:
@@ -73,4 +99,4 @@ spec:
   ports:
   - name: http
     port: 80
-    targetPort: 8000
+    targetPort: 8002

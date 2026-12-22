@@ -11,6 +11,7 @@ __pycache__/
 # Local backup files
 *.backup
 *.backup-*
+*.backup*
 *.bak
 *.bak.*
 
@@ -19,3 +20,6 @@ __pycache__/
 
 # Generated test output
 /shared_model_test_results.txt
+
+# Deployment history database
+data/*.db

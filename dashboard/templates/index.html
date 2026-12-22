@@ -1,372 +1,302 @@
-import os
-import requests
-from flask import Flask, render_template, jsonify
-from datetime import datetime
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
-app = Flask(__name__)
+    <title>AIOps | RCA Dashboard</title>
 
-# ── Config ──────────────────────────────────────────────
-ANOMALY_DETECTOR_URL = os.environ.get(
-    "ANOMALY_DETECTOR_URL",
-    "http://localhost:8000"
-)
-PROMETHEUS_URL = os.environ.get(
-    "PROMETHEUS_URL",
-    "http://localhost:9090"
-)
-LLM_APP_URL = os.environ.get(
-    "LLM_APP_URL",
-    "http://localhost:5000"
-)
+    <link rel="stylesheet"
+          href="{{ url_for('static', filename='css/style.css') }}">
 
-# ── Helpers ──────────────────────────────────────────────
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
 
-def get_alerts():
-    try:
-        r = requests.get(
-            f"{ANOMALY_DETECTOR_URL}/alerts",
-            timeout=5
-        )
-        return r.json()
-    except Exception as e:
-        return {"alerts": [], "total": 0, "error": str(e)}
+<body>
 
-def get_summary():
-    try:
-        r = requests.get(
-            f"{ANOMALY_DETECTOR_URL}/alerts/summary",
-            timeout=5
-        )
-        return r.json()
-    except Exception as e:
-        return {"error": str(e)}
+<header>
+    <div class="header-left">
+        <div class="logo">🔍</div>
+        <div>
+            <h1>AIOps RCA Dashboard</h1>
+            <p class="subtitle">
+                Anomaly Detection · Root Cause Analysis · Observability
+            </p>
+        </div>
+    </div>
 
-def query_prometheus(query):
-    try:
-        r = requests.get(
-            f"{PROMETHEUS_URL}/api/v1/query",
-            params={"query": query},
-            timeout=5
-        )
-        data = r.json()
-        if (data["status"] == "success"
-                and data["data"]["result"]):
-            return float(data["data"]["result"][0]["value"][1])
-        return 0.0
-    except Exception:
-        return 0.0
+    <div class="header-right">
+        <div class="service-badges">
+            <span class="badge" id="badge-llm">LLM App</span>
+            <span class="badge" id="badge-detector">Anomaly Detector</span>
+            <span class="badge" id="badge-prometheus">Prometheus</span>
+        </div>
 
-def query_prometheus_vector(query):
-    """Return all label-value pairs (for per-model, per-user)"""
-    try:
-        r = requests.get(
-            f"{PROMETHEUS_URL}/api/v1/query",
-            params={"query": query},
-            timeout=5
-        )
-        data = r.json()
-        if data["status"] == "success":
-            return data["data"]["result"]
-        return []
-    except Exception:
-        return []
+        <span class="last-updated">
+            Updated: <span id="lastUpdated">—</span>
+        </span>
 
-def query_prometheus_range(query, minutes=30):
-    """Return time-series data for charts"""
-    try:
-        import time
-        end = time.time()
-        start = end - (minutes * 60)
-        r = requests.get(
-            f"{PROMETHEUS_URL}/api/v1/query_range",
-            params={
-                "query": query,
-                "start": start,
-                "end": end,
-                "step": "30s"
-            },
-            timeout=5
-        )
-        data = r.json()
-        if (data["status"] == "success"
-                and data["data"]["result"]):
-            return data["data"]["result"][0]["values"]
-        return []
-    except Exception:
-        return []
+        <button class="refresh-btn" onclick="fetchDashboard()">
+            ↻ Refresh
+        </button>
+    </div>
+</header>
 
-def get_live_metrics():
-    """Pull current metric values from Prometheus"""
-    token_rate = query_prometheus(
-        'sum(rate(llm_total_tokens_sum[2m])) * 60'
-    )
-    request_rate = query_prometheus(
-        'sum(rate(llm_requests_total[2m])) * 60'
-    )
-    error_rate = query_prometheus(
-        'sum(rate(llm_requests_total{status="error"}[2m])) '
-        '/ sum(rate(llm_requests_total[2m])) * 100'
-    )
-    cost_rate = query_prometheus(
-        'sum(rate(llm_estimated_cost_dollars_total[2m])) * 60'
-    )
-    avg_latency = query_prometheus(
-        'sum(rate(llm_request_duration_seconds_sum[2m])) '
-        '/ sum(rate(llm_request_duration_seconds_count[2m]))'
-    )
-    total_requests = query_prometheus(
-        'sum(llm_requests_total)'
-    )
-    total_cost = query_prometheus(
-        'sum(llm_estimated_cost_dollars_total)'
-    )
-    active_requests = query_prometheus(
-        'sum(llm_active_requests)'
-    )
-    anomaly_score = query_prometheus(
-        'max(aiops_anomaly_score)'
-    )
+<main>
 
-    # Per-model usage
-    model_data = query_prometheus_vector(
-        'sum by (model) (rate(llm_requests_total[2m])) * 60'
-    )
-    models = {
-        r["metric"].get("model", "unknown"):
-        round(float(r["value"][1]), 2)
-        for r in model_data
-    }
+    <!-- Overview -->
+    <section>
+        <h2 class="section-heading">System Overview</h2>
 
-    # Per-user top 5
-    user_data = query_prometheus_vector(
-        'topk(5, sum by (user_id) '
-        '(rate(llm_requests_per_user_total[2m])) * 60)'
-    )
-    top_users = [
-        {
-            "user": r["metric"].get("user_id", "unknown"),
-            "rate": round(float(r["value"][1]), 2)
-        }
-        for r in user_data
-    ]
+        <div class="stat-cards">
 
-    return {
-        "token_rate":      round(token_rate, 0),
-        "request_rate":    round(request_rate, 2),
-        "error_rate":      round(error_rate, 2),
-        "cost_rate":       round(cost_rate, 4),
-        "avg_latency":     round(avg_latency, 3),
-        "total_requests":  int(total_requests),
-        "total_cost":      round(total_cost, 4),
-        "active_requests": int(active_requests),
-        "anomaly_score":   round(anomaly_score, 4),
-        "models":          models,
-        "top_users":       top_users,
-    }
+            <div class="card stat-card">
+                <div class="stat-label">Total Alerts</div>
+                <div class="stat-value" id="statTotal">—</div>
+                <div class="stat-sub">Detected incidents</div>
+            </div>
 
-def get_chart_data():
-    """Time-series data for trend charts"""
-    token_series = query_prometheus_range(
-        'sum(rate(llm_total_tokens_sum[2m])) * 60', 30
-    )
-    request_series = query_prometheus_range(
-        'sum(rate(llm_requests_total[2m])) * 60', 30
-    )
-    cost_series = query_prometheus_range(
-        'sum(rate(llm_estimated_cost_dollars_total[2m])) * 60',
-        30
-    )
-    error_series = query_prometheus_range(
-        'sum(rate(llm_requests_total{status="error"}[2m])) '
-        '/ sum(rate(llm_requests_total[2m])) * 100',
-        30
-    )
-    anomaly_series = query_prometheus_range(
-        'max(aiops_anomaly_score)', 30
-    )
+            <div class="card stat-card critical-card">
+                <div class="stat-label">Critical Alerts</div>
+                <div class="stat-value" id="statCritical">—</div>
+                <div class="stat-sub">High-priority anomalies</div>
+            </div>
 
-    def fmt(series):
-        return [
-            {
-                "time": datetime.fromtimestamp(
-                    float(p[0])
-                ).strftime("%H:%M:%S"),
-                "value": round(float(p[1]), 4)
-                         if p[1] != "NaN" else 0
-            }
-            for p in series
-        ]
+            <div class="card stat-card warning-card">
+                <div class="stat-label">Warnings</div>
+                <div class="stat-value" id="statWarning">—</div>
+                <div class="stat-sub">Potential issues</div>
+            </div>
 
-    return {
-        "token_rate":    fmt(token_series),
-        "request_rate":  fmt(request_series),
-        "cost_rate":     fmt(cost_series),
-        "error_rate":    fmt(error_series),
-        "anomaly_score": fmt(anomaly_series),
-    }
+            <div class="card stat-card">
+                <div class="stat-label">Tokens / Minute</div>
+                <div class="stat-value" id="statTokenRate">—</div>
+                <div class="stat-sub">Token consumption rate</div>
+            </div>
 
-def process_alerts(raw_alerts):
-    """Format alerts for display"""
-    processed = []
-    for alert in raw_alerts:
-        anomaly   = alert.get("anomaly", {})
-        context   = alert.get("context", {})
-        severity  = anomaly.get("severity", "warning")
-        ts        = alert.get("timestamp", "")
+            <div class="card stat-card">
+                <div class="stat-label">Estimated Cost / Min</div>
+                <div class="stat-value" id="statCostRate">—</div>
+                <div class="stat-sub">Current cost rate</div>
+            </div>
 
-        # Format timestamp nicely
-        try:
-            dt = datetime.fromisoformat(
-                ts.replace("Z", "+00:00")
-            )
-            time_str = dt.strftime("%H:%M:%S")
-        except Exception:
-            time_str = ts
+            <div class="card stat-card">
+                <div class="stat-label">Error Rate</div>
+                <div class="stat-value" id="statErrorRate">—</div>
+                <div class="stat-sub">Failed requests</div>
+            </div>
 
-        # Pick a display title
-        metric = anomaly.get(
-            "metric",
-            anomaly.get("type", "Unknown")
-        )
+            <div class="card stat-card">
+                <div class="stat-label">Requests / Minute</div>
+                <div class="stat-value" id="statReqRate">—</div>
+                <div class="stat-sub">Incoming traffic</div>
+            </div>
 
-        # Build abnormal metrics list
-        abnormal = anomaly.get("abnormal_metrics", [])
-        if not abnormal and anomaly.get("message"):
-            abnormal = [anomaly["message"]]
+            <div class="card stat-card">
+                <div class="stat-label">Average Latency</div>
+                <div class="stat-value" id="statLatency">—</div>
+                <div class="stat-sub">Request duration</div>
+            </div>
 
-        processed.append({
-            "severity":     severity,
-            "metric":       metric,
-            "message":      anomaly.get("message", ""),
-            "z_score":      anomaly.get("z_score"),
-            "anomaly_score": anomaly.get("anomaly_score"),
-            "type":         anomaly.get("type", ""),
-            "root_cause":   alert.get(
-                                "root_cause_hypothesis", ""
-                            ),
-            "recommendation": alert.get("recommendation", ""),
-            "timestamp":    time_str,
-            "context": {
-                "top_users":   context.get("top_users", []),
-                "models":      context.get("model_usage", {}),
-                "error_rate":  context.get(
-                                   "current_error_rate", 0
-                               ),
-                "latency":     context.get(
-                                   "current_avg_latency", 0
-                               ),
-            },
-            "abnormal_metrics": abnormal,
-        })
+        </div>
+    </section>
 
-    # Critical first, then by time descending
-    processed.sort(
-        key=lambda x: (
-            0 if x["severity"] == "critical" else 1,
-        )
-    )
-    return processed
+    <!-- Metric trends -->
+    <section>
+        <h2 class="section-heading">Metric Trends</h2>
 
+        <div class="charts-row">
 
-# ── Routes ────────────────────────────────────────────────
+            <div class="card chart-card">
+                <div class="card-title">
+                    📈 Token Consumption
+                    <span class="badge-live">LIVE</span>
+                </div>
+                <canvas id="chartTokens"></canvas>
+            </div>
 
-@app.route("/")
-def index():
-    return render_template("index.html")
+            <div class="card chart-card">
+                <div class="card-title">💰 Cost Trend</div>
+                <canvas id="chartCost"></canvas>
+            </div>
 
+            <div class="card chart-card">
+                <div class="card-title">⚡ Request Rate</div>
+                <canvas id="chartRequests"></canvas>
+            </div>
 
-@app.route("/api/dashboard")
-def api_dashboard():
-    """Single endpoint — frontend polls this every 10s"""
-    alerts_raw = get_alerts()
-    summary    = get_summary()
-    metrics    = get_live_metrics()
-    charts     = get_chart_data()
+            <div class="card chart-card">
+                <div class="card-title">🚨 Anomaly Score</div>
+                <canvas id="chartAnomaly"></canvas>
+            </div>
 
-    all_alerts = alerts_raw.get("alerts", [])
-    processed  = process_alerts(all_alerts)
+        </div>
+    </section>
 
-    critical = [a for a in processed
-                if a["severity"] == "critical"]
-    warnings = [a for a in processed
-                if a["severity"] == "warning"]
+    <!-- RCA workspace -->
+    <section>
+        <h2 class="section-heading">Root Cause Analysis</h2>
 
-    # Unique flagged users across all alerts
-    flagged_users = set()
-    for a in processed:
-        for u in a["context"]["top_users"]:
-            flagged_users.add(u["user"])
+        <p class="section-description">
+            Select an alert to inspect its detection evidence, root-cause
+            hypothesis, contextual metrics, and recommended actions.
+        </p>
 
-    return jsonify({
-        "metrics":       metrics,
-        "charts":        charts,
-        "alerts": {
-            "total":    len(processed),
-            "critical": len(critical),
-            "warnings": len(warnings),
-            "items":    processed[:20],   # latest 20
-        },
-        "summary":       summary,
-        "flagged_users": list(flagged_users),
-        "last_updated":  datetime.utcnow().strftime(
-                             "%Y-%m-%d %H:%M:%S UTC"
-                         ),
-    })
+        <div class="card">
 
+            <div class="filter-bar">
+                <button class="filter-btn active"
+                        onclick="filterAlerts('all', this)">
+                    All Alerts
+                </button>
 
-@app.route("/api/health")
-def api_health():
-    checks = {}
+                <button class="filter-btn"
+                        onclick="filterAlerts('critical', this)">
+                    Critical
+                </button>
 
-    # Check anomaly detector
-    try:
-        r = requests.get(
-            f"{ANOMALY_DETECTOR_URL}/health", timeout=3
-        )
-        checks["anomaly_detector"] = (
-            "up" if r.status_code == 200 else "down"
-        )
-    except Exception:
-        checks["anomaly_detector"] = "down"
+                <button class="filter-btn"
+                        onclick="filterAlerts('warning', this)">
+                    Warnings
+                </button>
 
-    # Check Prometheus
-    try:
-        r = requests.get(
-            f"{PROMETHEUS_URL}/-/healthy", timeout=3
-        )
-        checks["prometheus"] = (
-            "up" if r.status_code == 200 else "down"
-        )
-    except Exception:
-        checks["prometheus"] = "down"
+                <button class="filter-btn"
+                        onclick="filterAlerts('statistical', this)">
+                    Statistical
+                </button>
 
-    # Check LLM App
-    try:
-        r = requests.get(
-            f"{LLM_APP_URL}/health", timeout=3
-        )
-        checks["llm_app"] = (
-            "up" if r.status_code == 200 else "down"
-        )
-    except Exception:
-        checks["llm_app"] = "down"
+                <button class="filter-btn"
+                        onclick="filterAlerts('ml', this)">
+                    Machine Learning
+                </button>
+            </div>
 
-    overall = (
-        "healthy"
-        if all(v == "up" for v in checks.values())
-        else "degraded"
-    )
+            <div id="alertsContainer">
+                <div class="no-alerts">
+                    <p>Loading anomaly reports...</p>
+                </div>
+            </div>
 
-    return jsonify({
-        "status":   overall,
-        "services": checks,
-        "timestamp": datetime.utcnow().isoformat() + "Z"
-    })
+        </div>
+    </section>
 
+    <!-- Supporting context -->
+    <section>
+        <h2 class="section-heading">Investigation Context</h2>
 
-if __name__ == "__main__":
-    print("╔══════════════════════════════════════════╗")
-    print("║   AIOps RCA Dashboard                   ║")
-    print("║   http://localhost:4000                  ║")
-    print("╚══════════════════════════════════════════╝")
-    app.run(host="0.0.0.0", port=4000, debug=True)
+        <div class="bottom-row">
+
+            <div class="card side-card">
+                <div class="card-title">🧠 Model Usage</div>
+                <canvas id="chartModels"></canvas>
+                <div id="modelList" class="model-list"></div>
+            </div>
+
+            <div class="card side-card">
+                <div class="card-title">👤 User Activity</div>
+                <div id="userList" class="user-list">
+                    <p>No user data yet.</p>
+                </div>
+            </div>
+
+            <div class="card side-card">
+                <div class="card-title">🩺 Service Health</div>
+                <div id="healthList">
+                    <p>Checking service health...</p>
+                </div>
+            </div>
+
+        </div>
+
+    <section>
+        <h2 class="section-heading">Historical Metric Correlations</h2>
+
+        <div class="card correlation-card">
+            <div class="correlation-header">
+                <div>
+                    <div class="card-title">🔗 Metric Relationships</div>
+                    <p id="correlationSummary" class="correlation-summary">
+                        Waiting for correlation data...
+                    </p>
+                </div>
+
+                <span id="correlationStatus" class="correlation-status">
+                    Loading
+                </span>
+            </div>
+
+            <div class="correlation-meta">
+                <span>Release: <strong id="correlationVersion">--</strong></span>
+                <span>Samples: <strong id="correlationSamples">0</strong></span>
+            </div>
+
+            <div id="correlationList" class="correlation-list">
+                <p>Loading historical correlations...</p>
+            </div>
+        </div>
+    </section>
+     <section>
+    <h2 class="section-heading">Release Baseline Comparison</h2>
+
+    <div class="card correlation-card">
+        <div class="correlation-header">
+            <div>
+                <div class="card-title">📊 v1.0 vs v1.1 Baseline Metrics</div>
+                <p id="baselineComparisonSummary" class="correlation-summary">
+                    Loading release comparison...
+                </p>
+            </div>
+            <span id="baselineComparisonStatus" class="correlation-status">
+                Loading
+            </span>
+        </div>
+
+        <div class="correlation-meta">
+            <span>Previous release: <strong id="previousRelease">--</strong></span>
+            <span>Current release: <strong id="currentRelease">--</strong></span>
+        </div>
+
+        <div class="table-container baseline-comparison-table-container">
+            <table>
+                <thead>
+                    <tr>
+                        <th>Metric</th>
+                        <th>Previous Baseline</th>
+                        <th>Current Baseline</th>
+                        <th>Absolute Change</th>
+                        <th>Percentage Change</th>
+                    </tr>
+                </thead>
+                <tbody id="baselineComparisonTable">
+                    <tr>
+                        <td colspan="5">Loading comparison data...</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</section>
+    </main>
+
+<!-- Detailed RCA report modal -->
+<div id="modal" class="modal"
+     onclick="if (event.target === this) closeModal()">
+
+    <div class="modal-content">
+
+        <button class="modal-close"
+                onclick="closeModal()"
+                aria-label="Close report">
+            &times;
+        </button>
+
+        <div id="modalContent"></div>
+
+    </div>
+
+</div>
+
+<script src="{{ url_for('static', filename='js/dashboard.js') }}"></script>
+
+</body>
+</html>

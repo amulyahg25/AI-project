@@ -5,7 +5,7 @@ import threading
 import sys
 from datetime import datetime
 
-BASE_URL = "http://localhost:5000"
+BASE_URL = "http://localhost:30050"
 
 # ============================================================
 # NORMAL TRAFFIC PATTERNS
@@ -36,7 +36,7 @@ NORMAL_PROMPTS = [
 
 ENDPOINTS = ["/chat", "/summarize", "/analyze"]
 NORMAL_USERS = [f"user_{i}" for i in range(1, 26)]
-MODELS = ["llama-3.1-8b-instant"]  # normal model
+MODELS = ["openai/gpt-oss-20b"]  # normal model
 
 stats = {
     "total_sent": 0,

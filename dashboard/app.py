@@ -1,4 +1,5 @@
 import os
+import json
 import requests
 from flask import Flask, render_template, jsonify
 from datetime import datetime
@@ -8,7 +9,7 @@ app = Flask(__name__)
 # ── Config ──────────────────────────────────────────────
 ANOMALY_DETECTOR_URL = os.environ.get(
     "ANOMALY_DETECTOR_URL",
-    "http://localhost:8000"
+    "http://localhost:8002"
 )
 PROMETHEUS_URL = os.environ.get(
     "PROMETHEUS_URL",
@@ -40,6 +41,43 @@ def get_summary():
         return r.json()
     except Exception as e:
         return {"error": str(e)}
+
+def get_detector_correlations():
+    try:
+        r = requests.get(
+            f"{ANOMALY_DETECTOR_URL}/correlations",
+            timeout=5
+        )
+        r.raise_for_status()
+        return r.json()
+    except Exception as e:
+        return {
+            "status": "unavailable",
+            "version": "unknown",
+            "sample_count": 0,
+            "correlations": [],
+            "error": str(e)
+        }
+
+# ── Release Baseline Comparison ────────────────────────
+def get_baseline_comparison():
+    comparison_path = (
+        "/var/lib/aiops-detector/baselines/"
+        "v1.0_to_v1.1_comparison.json"
+    )
+
+    try:
+        with open(comparison_path, "r") as file:
+            comparison = json.load(file)
+
+        return comparison
+
+    except Exception as e:
+        return {
+            "status": "unavailable",
+            "error": str(e),
+            "metrics": []
+        }
 
 def query_prometheus(query):
     try:
@@ -98,27 +136,28 @@ def query_prometheus_range(query, minutes=30):
 def get_live_metrics():
     """Pull current metric values from Prometheus"""
     token_rate = query_prometheus(
-        'sum(rate(llm_total_tokens_sum[2m])) * 60'
+        'sum(rate(llm_total_tokens_sum{namespace="aiops",job="kubernetes-service-endpoints",service="llm-app-service"}[2m])) * 60'
     )
     request_rate = query_prometheus(
-        'sum(rate(llm_requests_total[2m])) * 60'
+        'sum(rate(llm_requests_total{namespace="aiops",job="kubernetes-service-endpoints",service="llm-app-service"}[2m])) * 60'
     )
     error_rate = query_prometheus(
-        'sum(rate(llm_requests_total{status="error"}[2m])) '
-        '/ sum(rate(llm_requests_total[2m])) * 100'
+    '(sum(rate(llm_requests_total{namespace="aiops",job="kubernetes-service-endpoints",service="llm-app-service",status="error"}[2m])) or vector(0)) '
+    '/ clamp_min(sum(rate(llm_requests_total{namespace="aiops",job="kubernetes-service-endpoints",service="llm-app-service"}[2m])), 1e-9) * 100'
     )
     cost_rate = query_prometheus(
-        'sum(rate(llm_estimated_cost_dollars_total[2m])) * 60'
+        'sum(rate(llm_estimated_cost_dollars_total{namespace="aiops",job="kubernetes-service-endpoints",service="llm-app-service"}[2m])) * 60'
     )
     avg_latency = query_prometheus(
-        'sum(rate(llm_request_duration_seconds_sum[2m])) '
-        '/ sum(rate(llm_request_duration_seconds_count[2m]))'
+    'sum(rate(llm_request_duration_seconds_sum{namespace="aiops",job="kubernetes-service-endpoints",service="llm-app-service"}[5m])) '
+    '/ clamp_min(sum(rate(llm_request_duration_seconds_count{namespace="aiops",job="kubernetes-service-endpoints",service="llm-app-service"}[5m])), 0.000001)'
     )
+
     total_requests = query_prometheus(
-        'sum(llm_requests_total)'
+        'sum(llm_requests_total{namespace="aiops",job="kubernetes-service-endpoints",service="llm-app-service"})'
     )
     total_cost = query_prometheus(
-        'sum(llm_estimated_cost_dollars_total)'
+        'sum(llm_estimated_cost_dollars_total{namespace="aiops",job="kubernetes-service-endpoints",service="llm-app-service"})'
     )
     active_requests = query_prometheus(
         'sum(llm_active_requests)'
@@ -129,7 +168,7 @@ def get_live_metrics():
 
     # Per-model usage
     model_data = query_prometheus_vector(
-        'sum by (model) (rate(llm_requests_total[2m])) * 60'
+        'sum by (model) (rate(llm_requests_total{namespace="aiops",job="kubernetes-service-endpoints",service="llm-app-service"}[2m])) * 60'
     )
     models = {
         r["metric"].get("model", "unknown"):
@@ -140,7 +179,7 @@ def get_live_metrics():
     # Per-user top 5
     user_data = query_prometheus_vector(
         'topk(5, sum by (user_id) '
-        '(rate(llm_requests_per_user_total[2m])) * 60)'
+        '(rate(llm_requests_per_user_total{namespace="aiops",job="kubernetes-service-endpoints",service="llm-app-service"}[2m])) * 60)'
     )
     top_users = [
         {
@@ -167,18 +206,18 @@ def get_live_metrics():
 def get_chart_data():
     """Time-series data for trend charts"""
     token_series = query_prometheus_range(
-        'sum(rate(llm_total_tokens_sum[2m])) * 60', 30
+        'sum(rate(llm_total_tokens_sum{namespace="aiops",job="kubernetes-service-endpoints",service="llm-app-service"}[2m])) * 60', 30
     )
     request_series = query_prometheus_range(
-        'sum(rate(llm_requests_total[2m])) * 60', 30
+        'sum(rate(llm_requests_total{namespace="aiops",job="kubernetes-service-endpoints",service="llm-app-service"}[2m])) * 60', 30
     )
     cost_series = query_prometheus_range(
-        'sum(rate(llm_estimated_cost_dollars_total[2m])) * 60',
+        'sum(rate(llm_estimated_cost_dollars_total{namespace="aiops",job="kubernetes-service-endpoints",service="llm-app-service"}[2m])) * 60',
         30
     )
     error_series = query_prometheus_range(
-        'sum(rate(llm_requests_total{status="error"}[2m])) '
-        '/ sum(rate(llm_requests_total[2m])) * 100',
+        '(sum(rate(llm_requests_total{namespace="aiops",job="kubernetes-service-endpoints",service="llm-app-service",status="error"}[2m])) or vector(0)) '
+        '/ clamp_min(sum(rate(llm_requests_total{namespace="aiops",job="kubernetes-service-endpoints",service="llm-app-service"}[2m])), 1e-9) * 100',
         30
     )
     anomaly_series = query_prometheus_range(
@@ -224,9 +263,10 @@ def process_alerts(raw_alerts):
             time_str = ts
 
         # Pick a display title
-        metric = anomaly.get(
-            "metric",
-            anomaly.get("type", "Unknown")
+        metric = (
+            anomaly.get("metric")
+            or anomaly.get("primary_metric")
+            or anomaly.get("type", "Unknown")
         )
 
         # Build abnormal metrics list
@@ -245,7 +285,20 @@ def process_alerts(raw_alerts):
                                 "root_cause_hypothesis", ""
                             ),
             "recommendation": alert.get("recommendation", ""),
-            "timestamp":    time_str,
+
+            # Historical correlation evidence
+            "historical_correlation": alert.get(
+                "historical_correlation",
+                 {
+                    "version": "unknown",
+                    "status": "insufficient_data",
+                    "sample_count": 0,
+                    "relationships": []
+                 }
+            ),
+
+            "timestamp": time_str,
+
             "context": {
                 "top_users":   context.get("top_users", []),
                 "models":      context.get("model_usage", {}),
@@ -282,7 +335,8 @@ def api_dashboard():
     summary    = get_summary()
     metrics    = get_live_metrics()
     charts     = get_chart_data()
-
+    correlation_data = get_detector_correlations()
+    baseline_comparison = get_baseline_comparison()
     all_alerts = alerts_raw.get("alerts", [])
     processed  = process_alerts(all_alerts)
 
@@ -290,7 +344,20 @@ def api_dashboard():
                 if a["severity"] == "critical"]
     warnings = [a for a in processed
                 if a["severity"] == "warning"]
-
+        # Structured RCA explanations for dashboard API
+    anomaly_explanations = [
+        {
+            "severity": alert["severity"],
+            "metric": alert["metric"],
+            "message": alert["message"],
+            "root_cause": alert["root_cause"],
+            "recommendation": alert["recommendation"],
+            "historical_correlation": alert["historical_correlation"],
+            "abnormal_metrics": alert["abnormal_metrics"],
+            "timestamp": alert["timestamp"]
+        }
+        for alert in processed
+    ]
     # Unique flagged users across all alerts
     flagged_users = set()
     for a in processed:
@@ -311,6 +378,15 @@ def api_dashboard():
         "last_updated":  datetime.utcnow().strftime(
                              "%Y-%m-%d %H:%M:%S UTC"
                          ),
+        "release_info": {
+        "stable_version": "v1.0",
+        "candidate_version": "v1.1",
+        "candidate_status": "under_evaluation"
+    },
+    "baseline_comparison": baseline_comparison,
+    "metric_correlations": correlation_data,
+    "anomaly_explanations": anomaly_explanations
+
     })
 
 

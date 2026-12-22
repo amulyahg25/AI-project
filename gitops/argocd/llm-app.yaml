@@ -1,0 +1,21 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: llm-app
+  namespace: argocd
+
+spec:
+  project: default
+
+  source:
+    repoURL: https://github.com/amulyahg25/AI-project.git
+    targetRevision: main
+    path: gitops/apps/llm-app
+
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: aiops
+
+  syncPolicy:
+    syncOptions:
+      - CreateNamespace=false
